@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Cost Meter — a cost receipt per task</title>
+<meta name="description" content="100% local per-task cost receipts for coding agents: paste a Claude Code or Codex JSONL log, get tokens by model, cache-tier-correct estimated cost, subagent share, a PR-ready receipt block and a budget verdict. Nothing leaves your browser.">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b1020; color: #e6e9f5; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .sub { color: #a7b0d0; margin: 0 0 18px; line-height: 1.5; }
+  .local { background: #0f2a1e; border: 1px solid #1f6f4a; color: #b9f0d4; border-radius: 10px; padding: 10px 14px; font-size: 14px; margin-bottom: 18px; }
+  .card { background: #121a33; border: 1px solid #24305a; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+  label { font-weight: 600; display: block; margin-bottom: 8px; }
+  textarea, input[type=text], input[type=number], select { width: 100%; background: #0b1020; color: #e6e9f5; border: 1px solid #2b3a6b; border-radius: 10px; padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  textarea { min-height: 180px; }
+  textarea.dragover { border-color: #69db7c; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center; }
+  button { background: #3b5bdb; color: #fff; border: 0; border-radius: 9px; padding: 10px 16px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #1c2747; color: #cdd6f4; border: 1px solid #2b3a6b; }
+  button:hover { filter: brightness(1.12); }
+  .verdict { font-size: 18px; font-weight: 800; margin-bottom: 10px; }
+  .verdict.pass { color: #69db7c; } .verdict.fail { color: #ff8787; }
+  .big { font-size: 22px; font-weight: 800; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 10px 0; }
+  th, td { border: 1px solid #24305a; padding: 7px 9px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { background: #0e1530; }
+  .note { color: #ffd8a8; font-size: 13.5px; line-height: 1.5; }
+  .muted { color: #a7b0d0; font-size: 13.5px; line-height: 1.6; }
+  pre.out { background: #0b1020; border: 1px solid #2b3a6b; border-radius: 10px; padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow-y: auto; }
+  footer { color: #8b96bd; font-size: 13px; margin-top: 26px; line-height: 1.6; }
+  footer a { color: #7aa2ff; }
+  code { background: #1c2747; padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🧾 Agent Cost Meter</h1>
+  <p class="sub">Totals dashboards answer “how much did I spend today?” Agent Cost Meter answers the question your PR actually asks: <strong>what did this piece of work cost to produce?</strong> Paste a Claude Code or Codex session log and get a <strong>task receipt</strong> — tokens by model with cache reads and writes priced at their real tiers, the subagent share, the longest turn, a PR-ready receipt block, and a budget verdict. In a repo, the CLI ties the receipt to your git window (<code>start</code> → work → <code>finish</code>) and stores it in <code>.agent-cost/ledger.jsonl</code>, so cost history travels with the project.</p>
+  <div class="local">🔒 <strong>100% local.</strong> Your log is parsed in this tab only — no uploads, no network calls with your content, no account. Receipts store numbers only, never prompt text. Every dollar figure is <strong>estimated (API-equivalent list price; not a subscription bill)</strong>.</div>
+
+  <div class="card">
+    <label for="log">Session log (JSONL) — paste, or drop a .jsonl file here</label>
+    <textarea id="log" placeholder="{&quot;type&quot;:&quot;assistant&quot;,&quot;timestamp&quot;:&quot;…&quot;,&quot;message&quot;:{&quot;model&quot;:&quot;claude-sonnet-5-5&quot;,&quot;usage&quot;:{…}}}"></textarea>
+    <div class="grid" style="margin-top:12px">
+      <div><label for="source">Log source</label><select id="source"><option value="auto">Auto-detect</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select></div>
+      <div><label for="label">Task label</label><input type="text" id="label" placeholder="Fix login redirect loop"></div>
+      <div><label for="branch">Branch (optional)</label><input type="text" id="branch" placeholder="fix/login-loop"></div>
+      <div><label for="budget">Budget in USD (optional)</label><input type="number" id="budget" min="0" step="0.01" placeholder="5.00"></div>
+    </div>
+    <div class="row">
+      <button id="run">Build receipt</button>
+      <button class="secondary" id="sampleClaude">Sample: Claude Code log</button>
+      <button class="secondary" id="sampleCodex">Sample: Codex log</button>
+      <label style="font-weight:400;margin:0">or open a file <input type="file" id="file" accept=".jsonl,.log,.txt"></label>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <div class="verdict" id="verdict"></div>
+    <div id="summary"></div>
+    <div id="tableWrap"></div>
+    <div id="notes"></div>
+    <label style="margin-top:14px">PR-ready receipt block (markdown)</label>
+    <pre class="out" id="prBlock"></pre>
+    <div class="row"><button class="secondary" id="copyPr">Copy PR block</button><span class="muted" id="copyMsg"></span></div>
+  </div>
+
+  <div class="card">
+    <label>Bundled rate card — USD per million tokens</label>
+    <p class="muted">Checked against the providers’ pricing pages; every entry carries its source and effective date. A model with no sourced rate is shown as <strong>unpriced</strong> — never $0, never a guessed rate. In the CLI you can override any entry with <code>.agent-cost/rates.json</code>. Cache reads and writes are priced at their own tiers (5-minute writes 1.25× input, 1-hour writes 2×), because summing every token at one rate is the classic way these totals go wrong.</p>
+    <div id="ratesWrap"></div>
+  </div>
+
+  <div class="card">
+    <label>How the counting stays honest</label>
+    <p class="muted">Claude Code writes one log line per content block and repeats the same usage on each — Agent Cost Meter dedupes by message id, so a response is counted once, not three or four times. Subagent (sidechain) turns are attributed to the parent task with their share shown. Codex <code>input_tokens</code> already includes cached tokens, so only the fresh remainder pays the input rate; reasoning tokens are a subset of output and are never billed twice; repeated <code>token_count</code> lines with unchanged totals (rate-limit updates) are skipped. Truncated final lines from crashed sessions are skipped and counted, never fatal.</p>
+    <p class="muted">For day/session totals across many agents, use <a href="https://github.com/ryoppippi/ccusage">ccusage</a> or tokscale; for dashboard-style grouping by repo or branch, CodeBurn and RepoSpend go further. Agent Cost Meter covers the durable per-task receipt stored in your repo, plus the budget gate.</p>
+  </div>
+
+  <footer>
+    Day 9 of Sakura’s GitHub challenge — one complete, tested, public project a day on <a href="https://github.com/noctsaku">@noctsaku</a>. Source, CLI and tests: <a href="https://github.com/noctsaku/agent-cost-meter">github.com/noctsaku/agent-cost-meter</a>. MIT licensed.
+  </footer>
+</div>
+
+<script>
+const ESTIMATE_LABEL = "estimated (API-equivalent list price; not a subscription bill)";
+const ANTHROPIC_PRICING_URL = "https://platform.claude.com/docs/en/about-claude/pricing";
+const OPENAI_PRICING_URL = "https://developers.openai.com/api/docs/pricing";
+
+// Bundled rate card: USD per million tokens, checked 2026-12-21 against the
+// provider pricing pages above. A model with no sourced entry here is shown
+// as "unpriced" — never $0, never a guessed rate. Override locally with
+// .agent-cost/rates.json (same shape; an override entry replaces the
+// bundled one for that model).
+const RATE_CARD = {
+  version: "2026-12-21",
+  models: {
+    // Anthropic — cacheRead is per-model (5% of input on Opus/Sonnet 5.5,
+    // 2.5% on Fable 5.2, 10% on the rest); writes are 1.25x (5m) / 2x (1h).
+    "claude-fable-5-2": { provider: "anthropic", input: 8, output: 40, cacheRead: 0.2, cacheWrite5m: 10, cacheWrite1h: 16, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-opus-5-5": { provider: "anthropic", input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-sonnet-5-5": { provider: "anthropic", input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-haiku-5-5": {
+      provider: "anthropic", input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite5m: 0.125, cacheWrite1h: 0.2,
+      longContext: { threshold: 100000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite5m: 0.625, cacheWrite1h: 1 },
+      source: ANTHROPIC_PRICING_URL, effective: "2026-12-21",
+    },
+    "claude-opus-5": { provider: "anthropic", input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-opus-4-8": { provider: "anthropic", input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-opus-4-7": { provider: "anthropic", input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-opus-4-6": { provider: "anthropic", input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-opus-4-5": { provider: "anthropic", input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-sonnet-5": { provider: "anthropic", input: 2, output: 10, cacheRead: 0.2, cacheWrite5m: 2.5, cacheWrite1h: 4, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-sonnet-4-6": { provider: "anthropic", input: 3, output: 15, cacheRead: 0.3, cacheWrite5m: 3.75, cacheWrite1h: 6, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    "claude-haiku-4-5": { provider: "anthropic", input: 1, output: 5, cacheRead: 0.1, cacheWrite5m: 1.25, cacheWrite1h: 2, source: ANTHROPIC_PRICING_URL, effective: "2026-12-21" },
+    // OpenAI — cached input is a subset of input_tokens and has its own
+    // rate; there is no separate cache-write premium in the sourced card,
+    // so Codex cache-write tokens stay inside input at the input rate.
+    "gpt-5.5": { provider: "openai", input: 5, output: 30, cacheRead: 0.5, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.4": { provider: "openai", input: 2.5, output: 15, cacheRead: 0.25, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.4-mini": { provider: "openai", input: 0.75, output: 4.5, cacheRead: 0.075, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.4-nano": { provider: "openai", input: 0.2, output: 1.25, cacheRead: 0.02, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.3-codex": { provider: "openai", input: 1.75, output: 14, cacheRead: 0.175, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.2": { provider: "openai", input: 1.75, output: 14, cacheRead: 0.175, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.2-codex": { provider: "openai", input: 1.75, output: 14, cacheRead: 0.175, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.1": { provider: "openai", input: 1.25, output: 10, cacheRead: 0.125, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.1-codex": { provider: "openai", input: 1.25, output: 10, cacheRead: 0.125, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.1-codex-max": { provider: "openai", input: 1.25, output: 10, cacheRead: 0.125, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5.1-codex-mini": { provider: "openai", input: 0.25, output: 2, cacheRead: 0.025, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5": { provider: "openai", input: 1.25, output: 10, cacheRead: 0.125, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5-codex": { provider: "openai", input: 1.25, output: 10, cacheRead: 0.125, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5-mini": { provider: "openai", input: 0.25, output: 2, cacheRead: 0.025, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+    "gpt-5-nano": { provider: "openai", input: 0.05, output: 0.4, cacheRead: 0.005, cacheWrite5m: null, cacheWrite1h: null, source: OPENAI_PRICING_URL, effective: "2026-12-21" },
+  },
+};
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function normalizeModelId(model) {
+  let id = String(model || "").trim().toLowerCase();
+  if (id.includes("/")) id = id.split("/").pop();
+  return id;
+}
+
+// Exact match, then date-suffix-stripped match (claude-opus-4-5-20251101
+// prices as claude-opus-4-5). Returns null when nothing sourced matches.
+function findRate(model, rates) {
+  const card = rates && rates.models ? rates.models : RATE_CARD.models;
+  const id = normalizeModelId(model);
+  if (!id) return null;
+  if (card[id]) return { id, rate: card[id] };
+  const stripped = id.replace(/-\d{8}$/, "").replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  if (stripped !== id && card[stripped]) return { id: stripped, rate: card[stripped] };
+  return null;
+}
+
+function mergeRates(base, override) {
+  const merged = { version: (base && base.version) || RATE_CARD.version, models: Object.assign({}, (base || RATE_CARD).models) };
+  if (override && override.models) {
+    for (const [k, v] of Object.entries(override.models)) merged.models[normalizeModelId(k)] = v;
+  }
+  return merged;
+}
+
+function eventTokens(e) {
+  return e.inputTokens + e.outputTokens + e.cacheReadTokens + e.cacheWrite5mTokens + e.cacheWrite1hTokens + (e.cacheWriteInputTokens || 0);
+}
+
+function promptTokens(e) {
+  return e.inputTokens + e.cacheReadTokens + e.cacheWrite5mTokens + e.cacheWrite1hTokens + (e.cacheWriteInputTokens || 0);
+}
+
+// Price one normalized event. Token classes with no sourced rate are
+// counted as unpriced — never silently $0, never a guessed rate.
+function priceEvent(e, rates) {
+  const notes = [];
+  const found = findRate(e.model, rates);
+  if (!found) {
+    return { cost: 0, priced: false, unpricedTokens: eventTokens(e), notes: [`No sourced rate for model "${e.model || "unknown"}" — tokens counted, cost unpriced. Add it to .agent-cost/rates.json to price it.`] };
+  }
+  let rate = found.rate;
+  if (rate.longContext && promptTokens(e) > rate.longContext.threshold) {
+    rate = Object.assign({}, rate, rate.longContext);
+    notes.push(`Long-context tier applied for ${found.id} (prompt over ${rate.longContext ? rate.longContext.threshold : ""} tokens).`);
+  }
+  let cost = 0;
+  let unpricedTokens = 0;
+  const add = (tokens, perMillion, label) => {
+    if (!tokens) return;
+    if (perMillion == null || !Number.isFinite(Number(perMillion))) {
+      unpricedTokens += tokens;
+      notes.push(`No sourced ${label} rate for ${found.id} — those tokens are unpriced.`);
+      return;
+    }
+    cost += (tokens * Number(perMillion)) / 1e6;
+  };
+  add(e.inputTokens, rate.input, "input");
+  add(e.outputTokens, rate.output, "output");
+  add(e.cacheReadTokens, rate.cacheRead, "cache-read");
+  add(e.cacheWrite5mTokens, rate.cacheWrite5m, "5-minute cache-write");
+  add(e.cacheWrite1hTokens, rate.cacheWrite1h, "1-hour cache-write");
+  // Codex cache-write tokens are part of input_tokens and OpenAI publishes
+  // no separate write premium in the sourced card: input rate, stated.
+  add(e.cacheWriteInputTokens || 0, rate.input, "input");
+  if (e.splitKnown === false && e.cacheWrite5mTokens > 0) {
+    notes.push("Cache-write 5m/1h split unavailable in this log line; priced at the 5-minute rate.");
+  }
+  if (e.speed && String(e.speed).toLowerCase() !== "standard") {
+    notes.push(`Turn ran at speed "${e.speed}"; priced at standard rates (fast-mode premium is not modeled).`);
+  }
+  return { cost, priced: unpricedTokens === 0, unpricedTokens, notes };
+}
+
+// ---------- JSONL parsing (tolerant: truncated lines are skipped+counted) ----------
+
+function parseLines(text) {
+  const records = [];
+  let skipped = 0;
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      records.push(JSON.parse(t));
+    } catch {
+      skipped++;
+    }
+  }
+  return { records, skipped };
+}
+
+function tsOf(v) {
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+}
+
+// Claude Code: one JSONL line per content block, every line of a response
+// repeating the same usage — dedupe by message.id, keeping the largest
+// (final) usage record. Sidechain lines (isSidechain, or files under a
+// subagents/ directory) are subagent turns: attributed to the parent task,
+// share shown separately. output_tokens already includes thinking; Claude
+// reports no separate reasoning bucket.
+function parseClaudeLog(text, opts) {
+  const sidechainFile = Boolean(opts && opts.sidechainFile);
+  const { records, skipped } = parseLines(text);
+  const byId = new Map();
+  let duplicatesDropped = 0;
+  records.forEach((rec, i) => {
+    if (!rec || rec.type !== "assistant" || !rec.message || !rec.message.usage) return;
+    const u = rec.message.usage;
+    const cc = u.cache_creation || {};
+    const hasSplit = cc.ephemeral_5m_input_tokens != null || cc.ephemeral_1h_input_tokens != null;
+    const totalWrite = num(u.cache_creation_input_tokens);
+    let w5 = 0;
+    let w1 = 0;
+    let splitKnown = true;
+    if (hasSplit) {
+      w5 = num(cc.ephemeral_5m_input_tokens);
+      w1 = num(cc.ephemeral_1h_input_tokens);
+      const remainder = totalWrite - (w5 + w1);
+      if (remainder > 0) w5 += remainder;
+    } else {
+      w5 = totalWrite;
+      splitKnown = totalWrite === 0;
+    }
+    const ev = {
+      id: rec.message.id || rec.requestId || `claude-line-${i}`,
+      ts: tsOf(rec.timestamp),
+      model: rec.message.model || "unknown",
+      source: "claude",
+      inputTokens: num(u.input_tokens),
+      outputTokens: num(u.output_tokens),
+      cacheReadTokens: num(u.cache_read_input_tokens),
+      cacheWrite5mTokens: w5,
+      cacheWrite1hTokens: w1,
+      cacheWriteInputTokens: 0,
+      reasoningTokens: 0,
+      sidechain: rec.isSidechain === true || sidechainFile,
+      splitKnown,
+      speed: u.speed || null,
+    };
+    const prev = byId.get(ev.id);
+    if (prev) {
+      duplicatesDropped++;
+      if (eventTokens(ev) >= eventTokens(prev)) byId.set(ev.id, ev);
+    } else {
+      byId.set(ev.id, ev);
+    }
+  });
+  const events = [...byId.values()].sort((a, b) => (a.ts == null ? Infinity : a.ts) - (b.ts == null ? Infinity : b.ts));
+  return { events, skipped, duplicatesDropped, source: "claude" };
+}
+
+function codexEvent(u, model, ts, i) {
+  const inputTotal = num(u.input_tokens);
+  const cached = num(u.cached_input_tokens);
+  const write = num(u.cache_write_input_tokens);
+  return {
+    id: `codex-${i}`,
+    ts,
+    model: model || "unknown",
+    source: "codex",
+    // Codex input_tokens INCLUDES cached and cache-write tokens; the fresh
+    // remainder is what pays the input rate.
+    inputTokens: Math.max(0, inputTotal - cached - write),
+    outputTokens: num(u.output_tokens),
+    cacheReadTokens: cached,
+    cacheWrite5mTokens: 0,
+    cacheWrite1hTokens: 0,
+    cacheWriteInputTokens: write,
+    // Reasoning is a subset of output_tokens — shown for insight, never
+    // billed twice.
+    reasoningTokens: num(u.reasoning_output_tokens != null ? u.reasoning_output_tokens : u.reasoning_tokens),
+    sidechain: false,
+    splitKnown: true,
+    speed: null,
+  };
+}
+
+function sameTotals(a, b) {
+  if (!a || !b) return false;
+  return num(a.input_tokens) === num(b.input_tokens) && num(a.cached_input_tokens) === num(b.cached_input_tokens) &&
+    num(a.output_tokens) === num(b.output_tokens) && num(a.total_tokens) === num(b.total_tokens);
+}
+
+function deltaUsage(total, prev) {
+  const d = (k) => Math.max(0, num(total[k]) - num(prev ? prev[k] : 0));
+  return {
+    input_tokens: d("input_tokens"),
+    cached_input_tokens: d("cached_input_tokens"),
+    cache_write_input_tokens: d("cache_write_input_tokens"),
+    output_tokens: d("output_tokens"),
+    reasoning_output_tokens: d("reasoning_output_tokens"),
+  };
+}
+
+// Codex: usage lives in event_msg/token_count records. last_token_usage is
+// the per-call figure; total_token_usage is cumulative (differenced when
+// last is absent). Repeated token_count lines with unchanged totals are
+// rate-limit updates, not new calls; token_usage_record duplicates
+// token_count and is ignored. The model comes from the latest turn_context.
+// turn.completed usage (codex exec --json shape) is used only when a file
+// has no token_count records, so the two shapes never double-count.
+function parseCodexLog(text) {
+  const { records, skipped } = parseLines(text);
+  const events = [];
+  const turnCompleted = [];
+  let model = null;
+  let prevTotal = null;
+  let repeatsSkipped = 0;
+  let sawTokenCount = false;
+  records.forEach((rec, i) => {
+    if (!rec) return;
+    if (rec.type === "turn_context" && rec.payload && rec.payload.model) model = rec.payload.model;
+    if (rec.type === "session_meta" && rec.payload && rec.payload.model) model = rec.payload.model;
+    if (rec.type === "event_msg" && rec.payload && rec.payload.type === "token_count") {
+      sawTokenCount = true;
+      const info = rec.payload.info;
+      if (!info) { repeatsSkipped++; return; }
+      const total = info.total_token_usage || null;
+      const last = info.last_token_usage || null;
+      if (total && prevTotal && sameTotals(total, prevTotal)) { repeatsSkipped++; return; }
+      let usage = null;
+      if (last && (num(last.input_tokens) || num(last.output_tokens))) usage = last;
+      else if (total) usage = deltaUsage(total, prevTotal);
+      if (total) prevTotal = total;
+      if (!usage) { repeatsSkipped++; return; }
+      const ev = codexEvent(usage, model, tsOf(rec.timestamp), i);
+      if (eventTokens(ev) === 0) { repeatsSkipped++; return; }
+      events.push(ev);
+      return;
+    }
+    if (rec.type === "turn.completed" && rec.usage) {
+      turnCompleted.push(codexEvent(rec.usage, rec.model || model, tsOf(rec.timestamp), i));
+    }
+  });
+  const out = sawTokenCount ? events : turnCompleted;
+  out.sort((a, b) => (a.ts == null ? Infinity : a.ts) - (b.ts == null ? Infinity : b.ts));
+  return { events: out, skipped, duplicatesDropped: repeatsSkipped, source: "codex" };
+}
+
+function detectSource(text) {
+  const { records } = parseLines(String(text || "").slice(0, 200000));
+  for (const rec of records.slice(0, 200)) {
+    if (!rec) continue;
+    if (rec.type === "assistant" && rec.message && rec.message.usage) return "claude";
+    if (rec.type === "event_msg" || rec.type === "session_meta" || rec.type === "turn.completed" || rec.type === "turn_context") return "codex";
+  }
+  return "unknown";
+}
+
+function parseLog(text, source, opts) {
+  const src = !source || source === "auto" ? detectSource(text) : source;
+  if (src === "claude") return parseClaudeLog(text, opts);
+  if (src === "codex") return parseCodexLog(text);
+  return { events: [], skipped: 0, duplicatesDropped: 0, source: "unknown" };
+}
+
+// ---------- receipt ----------
+
+function formatUSD(v) {
+  if (!Number.isFinite(v) || v === 0) return "$0.00";
+  return v < 0.01 ? "$" + v.toFixed(4) : "$" + v.toFixed(2);
+}
+
+function fmtInt(n) {
+  return Math.round(n).toLocaleString("en-US");
+}
+
+function buildReceipt(input) {
+  const events = (input.events || []).slice().sort((a, b) => (a.ts == null ? Infinity : a.ts) - (b.ts == null ? Infinity : b.ts));
+  const rates = input.rates || RATE_CARD;
+  const byModel = {};
+  const notes = [];
+  let totalCost = 0;
+  let unpricedTokens = 0;
+  let subTokens = 0;
+  let subCost = 0;
+  let cacheReadTotal = 0;
+  let promptTotal = 0;
+  let longest = null;
+  const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWrite5mTokens: 0, cacheWrite1hTokens: 0, cacheWriteInputTokens: 0, reasoningTokens: 0, tokens: 0 };
+
+  for (const e of events) {
+    const p = priceEvent(e, rates);
+    for (const n of p.notes) if (!notes.includes(n)) notes.push(n);
+    totalCost += p.cost;
+    unpricedTokens += p.unpricedTokens;
+    const key = e.model || "unknown";
+    if (!byModel[key]) byModel[key] = { model: key, turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWrite5mTokens: 0, cacheWrite1hTokens: 0, cacheWriteInputTokens: 0, reasoningTokens: 0, tokens: 0, cost: 0, unpricedTokens: 0 };
+    const m = byModel[key];
+    m.turns++;
+    m.inputTokens += e.inputTokens;
+    m.outputTokens += e.outputTokens;
+    m.cacheReadTokens += e.cacheReadTokens;
+    m.cacheWrite5mTokens += e.cacheWrite5mTokens;
+    m.cacheWrite1hTokens += e.cacheWrite1hTokens;
+    m.cacheWriteInputTokens += e.cacheWriteInputTokens || 0;
+    m.reasoningTokens += e.reasoningTokens || 0;
+    m.tokens += eventTokens(e);
+    m.cost += p.cost;
+    m.unpricedTokens += p.unpricedTokens;
+    totals.inputTokens += e.inputTokens;
+    totals.outputTokens += e.outputTokens;
+    totals.cacheReadTokens += e.cacheReadTokens;
+    totals.cacheWrite5mTokens += e.cacheWrite5mTokens;
+    totals.cacheWrite1hTokens += e.cacheWrite1hTokens;
+    totals.cacheWriteInputTokens += e.cacheWriteInputTokens || 0;
+    totals.reasoningTokens += e.reasoningTokens || 0;
+    totals.tokens += eventTokens(e);
+    cacheReadTotal += e.cacheReadTokens;
+    promptTotal += promptTokens(e);
+    if (e.sidechain) { subTokens += eventTokens(e); subCost += p.cost; }
+    const score = p.cost > 0 ? p.cost : 0;
+    if (!longest || score > longest.cost || (score === longest.cost && eventTokens(e) > longest.tokens)) {
+      longest = { model: key, ts: e.ts ? new Date(e.ts).toISOString() : null, cost: p.cost, tokens: eventTokens(e), sidechain: Boolean(e.sidechain) };
+    }
+  }
+
+  if (input.skippedLines) notes.push(`${input.skippedLines} log line(s) could not be parsed (truncated or corrupt) and were skipped.`);
+  if (input.duplicatesDropped) notes.push(`${input.duplicatesDropped} duplicate/repeated log record(s) were counted once, not per line.`);
+  if (events.length === 0) notes.push("No agent usage was found in the task window. If the agent ran, check the log directory flags (--claude-dir / --codex-dir).");
+
+  const git = input.git || { branch: null, startHead: null, endHead: null, commits: [], filesChanged: null, note: null };
+  const tsList = events.map((e) => e.ts).filter((t) => t != null);
+  return {
+    version: 1,
+    kind: "agent-cost-receipt",
+    task: {
+      label: (input.task && input.task.label) || "Untitled task",
+      issue: (input.task && input.task.issue) || null,
+      pr: (input.task && input.task.pr) || null,
+      startedAt: (input.task && input.task.startedAt) || null,
+      finishedAt: (input.task && input.task.finishedAt) || null,
+    },
+    window: {
+      firstTurnAt: tsList.length ? new Date(Math.min(...tsList)).toISOString() : null,
+      lastTurnAt: tsList.length ? new Date(Math.max(...tsList)).toISOString() : null,
+    },
+    turns: events.length,
+    totals,
+    byModel: Object.values(byModel).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens),
+    estimatedCostUsd: totalCost,
+    unpricedTokens,
+    fullyPriced: unpricedTokens === 0,
+    estimateLabel: ESTIMATE_LABEL,
+    subagent: {
+      tokens: subTokens,
+      cost: subCost,
+      tokenSharePct: totals.tokens ? (subTokens / totals.tokens) * 100 : 0,
+      costSharePct: totalCost ? (subCost / totalCost) * 100 : 0,
+    },
+    cacheReadSharePct: promptTotal ? (cacheReadTotal / promptTotal) * 100 : 0,
+    longestTurn: longest,
+    git,
+    notes,
+    ratesVersion: rates.version || RATE_CARD.version,
+  };
+}
+
+function checkBudget(receipt, budget) {
+  const b = Number(budget);
+  const estimated = receipt.estimatedCostUsd || 0;
+  const pass = Number.isFinite(b) && estimated <= b;
+  return {
+    budget: b,
+    estimated,
+    pass,
+    overBy: pass ? 0 : estimated - b,
+    fullyPriced: receipt.fullyPriced !== false,
+    unpricedTokens: receipt.unpricedTokens || 0,
+    message: pass
+      ? `Within budget: ${formatUSD(estimated)} of ${formatUSD(b)} (${ESTIMATE_LABEL}).`
+      : `Over budget: ${formatUSD(estimated)} exceeds ${formatUSD(b)} by ${formatUSD(estimated - b)} (${ESTIMATE_LABEL}).`,
+  };
+}
+
+function formatReceiptText(r) {
+  const lines = [];
+  lines.push(`🧾 Agent cost receipt — ${r.task.label}`);
+  if (r.git.branch) lines.push(`Branch: ${r.git.branch}${r.git.startHead ? `  (${String(r.git.startHead).slice(0, 7)} → ${String(r.git.endHead || "").slice(0, 7)})` : ""}`);
+  lines.push(`Turns: ${r.turns}  ·  Tokens: ${fmtInt(r.totals.tokens)} (in ${fmtInt(r.totals.inputTokens)} / out ${fmtInt(r.totals.outputTokens)} / cache-read ${fmtInt(r.totals.cacheReadTokens)} / cache-write ${fmtInt(r.totals.cacheWrite5mTokens + r.totals.cacheWrite1hTokens + r.totals.cacheWriteInputTokens)})`);
+  for (const m of r.byModel) {
+    lines.push(`  ${m.model}: ${m.turns} turn(s), ${fmtInt(m.tokens)} tokens — ${m.unpricedTokens ? "unpriced (" + fmtInt(m.unpricedTokens) + " tokens)" : formatUSD(m.cost)}`);
+  }
+  lines.push(`Estimated cost: ${formatUSD(r.estimatedCostUsd)} — ${ESTIMATE_LABEL}.`);
+  if (!r.fullyPriced) lines.push(`⚠️ ${fmtInt(r.unpricedTokens)} token(s) had no sourced rate and are not included in the estimate.`);
+  lines.push(`Subagent share: ${r.subagent.costSharePct.toFixed(1)}% of estimated cost (${r.subagent.tokenSharePct.toFixed(1)}% of tokens). Cache-read share of prompt: ${r.cacheReadSharePct.toFixed(1)}%.`);
+  if (r.longestTurn) lines.push(`Longest turn: ${r.longestTurn.model}, ${formatUSD(r.longestTurn.cost)} (${fmtInt(r.longestTurn.tokens)} tokens)${r.longestTurn.sidechain ? ", subagent" : ""}.`);
+  if (r.git.commits && r.git.commits.length) {
+    lines.push(`Commits in window: ${r.git.commits.length}${r.git.filesChanged != null ? `, files changed: ${r.git.filesChanged}` : ""}.`);
+    for (const c of r.git.commits.slice(0, 10)) lines.push(`  ${c.sha} ${c.subject}`);
+  } else if (r.git.note) {
+    lines.push(r.git.note);
+  } else {
+    lines.push("No commits were made in this window.");
+  }
+  for (const n of r.notes) lines.push(`Note: ${n}`);
+  return lines.join("\n");
+}
+
+function formatPRBlock(r) {
+  const lines = [];
+  lines.push("### 🧾 Agent cost receipt");
+  lines.push("");
+  lines.push(`**Task:** ${r.task.label}${r.task.issue ? ` (issue #${r.task.issue})` : ""}${r.git.branch ? ` · **Branch:** \`${r.git.branch}\`` : ""}`);
+  lines.push("");
+  lines.push("| Model | Turns | Input | Output | Cache read | Cache write | Est. cost |");
+  lines.push("|---|---:|---:|---:|---:|---:|---:|");
+  for (const m of r.byModel) {
+    lines.push(`| ${m.model} | ${m.turns} | ${fmtInt(m.inputTokens)} | ${fmtInt(m.outputTokens)} | ${fmtInt(m.cacheReadTokens)} | ${fmtInt(m.cacheWrite5mTokens + m.cacheWrite1hTokens + m.cacheWriteInputTokens)} | ${m.unpricedTokens && m.cost === 0 ? "unpriced" : formatUSD(m.cost)} |`);
+  }
+  lines.push("");
+  lines.push(`**Estimated cost: ${formatUSD(r.estimatedCostUsd)}** — ${ESTIMATE_LABEL}.`);
+  lines.push(`- Subagent share: ${r.subagent.costSharePct.toFixed(1)}% of estimated cost (${r.subagent.tokenSharePct.toFixed(1)}% of tokens)`);
+  lines.push(`- Cache-read share of prompt tokens: ${r.cacheReadSharePct.toFixed(1)}%`);
+  if (r.longestTurn) lines.push(`- Longest turn: ${r.longestTurn.model}, ${formatUSD(r.longestTurn.cost)} (${fmtInt(r.longestTurn.tokens)} tokens)`);
+  if (r.git.commits && r.git.commits.length) lines.push(`- Commits in window: ${r.git.commits.length}${r.git.filesChanged != null ? ` · Files changed: ${r.git.filesChanged}` : ""}`);
+  else lines.push("- No commits were made in this window.");
+  if (!r.fullyPriced) lines.push(`- ⚠️ ${fmtInt(r.unpricedTokens)} token(s) had no sourced rate and are excluded from the estimate.`);
+  lines.push("");
+  lines.push(`<sub>Generated locally by [Agent Cost Meter](https://github.com/noctsaku/agent-cost-meter) · rate card ${r.ratesVersion} · receipts store numbers only, never prompt text.</sub>`);
+  return lines.join("\n");
+}
+
+// Built-in samples for the demo + CLI. Numbers only — no real prompt text.
+const SAMPLE_CLAUDE = [
+  { type: "assistant", timestamp: "2026-12-21T10:00:00.000Z", sessionId: "sample", requestId: "req_1", message: { id: "msg_1", model: "claude-sonnet-5-5", usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 10000, cache_creation_input_tokens: 2000, cache_creation: { ephemeral_5m_input_tokens: 2000, ephemeral_1h_input_tokens: 0 } }, content: [{ type: "text", text: "sample" }] } },
+  { type: "assistant", timestamp: "2026-12-21T10:00:01.000Z", sessionId: "sample", requestId: "req_1", message: { id: "msg_1", model: "claude-sonnet-5-5", usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 10000, cache_creation_input_tokens: 2000, cache_creation: { ephemeral_5m_input_tokens: 2000, ephemeral_1h_input_tokens: 0 } }, content: [{ type: "tool_use", name: "sample" }] } },
+  { type: "assistant", timestamp: "2026-12-21T10:02:00.000Z", sessionId: "sample", requestId: "req_2", message: { id: "msg_2", model: "claude-sonnet-5-5", usage: { input_tokens: 500, output_tokens: 1000, cache_read_input_tokens: 20000, cache_creation_input_tokens: 1000, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 } }, content: [{ type: "text", text: "sample" }] } },
+  { type: "assistant", timestamp: "2026-12-21T10:03:00.000Z", sessionId: "sample", requestId: "req_3", isSidechain: true, message: { id: "msg_3", model: "claude-haiku-5-5", usage: { input_tokens: 2000, output_tokens: 300, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0 }, content: [{ type: "text", text: "sample subagent" }] } },
+].map((o) => JSON.stringify(o)).join("\n") + "\n";
+
+const SAMPLE_CODEX = [
+  { timestamp: "2026-12-21T11:00:00.000Z", type: "session_meta", payload: { id: "sample-session", cwd: "/sample" } },
+  { timestamp: "2026-12-21T11:00:01.000Z", type: "turn_context", payload: { model: "gpt-5.3-codex" } },
+  { timestamp: "2026-12-21T11:01:00.000Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 30000, cached_input_tokens: 24000, output_tokens: 1000, reasoning_output_tokens: 400, total_tokens: 31000 }, last_token_usage: { input_tokens: 30000, cached_input_tokens: 24000, output_tokens: 1000, reasoning_output_tokens: 400, total_tokens: 31000 } } } },
+  { timestamp: "2026-12-21T11:01:05.000Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 30000, cached_input_tokens: 24000, output_tokens: 1000, reasoning_output_tokens: 400, total_tokens: 31000 }, last_token_usage: { input_tokens: 30000, cached_input_tokens: 24000, output_tokens: 1000, reasoning_output_tokens: 400, total_tokens: 31000 } } } },
+  { timestamp: "2026-12-21T11:03:00.000Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 55000, cached_input_tokens: 48000, output_tokens: 1800, reasoning_output_tokens: 700, total_tokens: 56800 }, last_token_usage: { input_tokens: 25000, cached_input_tokens: 24000, output_tokens: 800, reasoning_output_tokens: 300, total_tokens: 25800 } } } },
+].map((o) => JSON.stringify(o)).join("\n") + "\n";
+
+const SAMPLES = { claude: SAMPLE_CLAUDE, codex: SAMPLE_CODEX };
+
+const $ = (id) => document.getElementById(id);
+const logEl = $("log");
+
+function setText(el, text) { el.textContent = text; }
+
+function loadSample(name) {
+  logEl.value = SAMPLES[name];
+  $("source").value = name;
+  if (!$("label").value) $("label").value = name === "claude" ? "Demo task (Claude sample)" : "Demo task (Codex sample)";
+  run();
+}
+
+function run() {
+  const text = logEl.value;
+  const parsed = parseLog(text, $("source").value);
+  const receipt = buildReceipt({
+    events: parsed.events,
+    task: { label: $("label").value.trim() || "Untitled task" },
+    git: { branch: $("branch").value.trim() || null, startHead: null, endHead: null, commits: [], filesChanged: null, note: "Browser demo: no git window — the CLI ties receipts to commits with start/finish." },
+    rates: RATE_CARD,
+    skippedLines: parsed.skipped,
+    duplicatesDropped: parsed.duplicatesDropped,
+  });
+
+  $("resultCard").style.display = "block";
+  const budgetVal = parseFloat($("budget").value);
+  const verdictEl = $("verdict");
+  if (Number.isFinite(budgetVal) && budgetVal > 0) {
+    const v = checkBudget(receipt, budgetVal);
+    verdictEl.className = "verdict " + (v.pass ? "pass" : "fail");
+    setText(verdictEl, (v.pass ? "✅ Within budget — " : "🚧 Over budget — ") + formatUSD(receipt.estimatedCostUsd) + " of " + formatUSD(budgetVal));
+  } else {
+    verdictEl.className = "verdict";
+    setText(verdictEl, "🧾 Task receipt");
+  }
+
+  const summary = $("summary");
+  summary.textContent = "";
+  const big = document.createElement("div");
+  big.className = "big";
+  setText(big, "Estimated cost: " + formatUSD(receipt.estimatedCostUsd));
+  summary.appendChild(big);
+  const sub = document.createElement("p");
+  sub.className = "muted";
+  setText(sub, ESTIMATE_LABEL + ". " + receipt.turns + " turn(s), " + fmtInt(receipt.totals.tokens) + " tokens (input " + fmtInt(receipt.totals.inputTokens) + ", output " + fmtInt(receipt.totals.outputTokens) + ", cache-read " + fmtInt(receipt.totals.cacheReadTokens) + ", cache-write " + fmtInt(receipt.totals.cacheWrite5mTokens + receipt.totals.cacheWrite1hTokens + receipt.totals.cacheWriteInputTokens) + "). Subagent share: " + receipt.subagent.costSharePct.toFixed(1) + "% of estimated cost. Cache-read share of prompt: " + receipt.cacheReadSharePct.toFixed(1) + "%." + (receipt.longestTurn ? " Longest turn: " + receipt.longestTurn.model + ", " + formatUSD(receipt.longestTurn.cost) + "." : ""));
+  summary.appendChild(sub);
+  if (!receipt.fullyPriced) {
+    const warn = document.createElement("p");
+    warn.className = "note";
+    setText(warn, "⚠️ " + fmtInt(receipt.unpricedTokens) + " token(s) had no sourced rate and are excluded from the estimate.");
+    summary.appendChild(warn);
+  }
+
+  const wrap = $("tableWrap");
+  wrap.textContent = "";
+  if (receipt.byModel.length) {
+    const table = document.createElement("table");
+    const head = document.createElement("tr");
+    for (const h of ["Model", "Turns", "Input", "Output", "Cache read", "Cache write", "Est. cost"]) {
+      const th = document.createElement("th"); setText(th, h); head.appendChild(th);
+    }
+    table.appendChild(head);
+    for (const m of receipt.byModel) {
+      const tr = document.createElement("tr");
+      const cells = [m.model, String(m.turns), fmtInt(m.inputTokens), fmtInt(m.outputTokens), fmtInt(m.cacheReadTokens), fmtInt(m.cacheWrite5mTokens + m.cacheWrite1hTokens + m.cacheWriteInputTokens), m.unpricedTokens && m.cost === 0 ? "unpriced" : formatUSD(m.cost)];
+      for (const c of cells) { const td = document.createElement("td"); setText(td, c); tr.appendChild(td); }
+      table.appendChild(tr);
+    }
+    wrap.appendChild(table);
+  }
+
+  const notesEl = $("notes");
+  notesEl.textContent = "";
+  for (const n of receipt.notes) {
+    const p = document.createElement("p"); p.className = "note"; setText(p, "Note: " + n); notesEl.appendChild(p);
+  }
+
+  setText($("prBlock"), formatPRBlock(receipt));
+}
+
+function renderRates() {
+  const wrap = $("ratesWrap");
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (const h of ["Model", "Input", "Output", "Cache read", "Write 5m", "Write 1h", "Source"]) {
+    const th = document.createElement("th"); setText(th, h); head.appendChild(th);
+  }
+  table.appendChild(head);
+  for (const [id, r] of Object.entries(RATE_CARD.models)) {
+    const tr = document.createElement("tr");
+    const cells = [id, String(r.input), String(r.output), r.cacheRead == null ? "—" : String(r.cacheRead), r.cacheWrite5m == null ? "—" : String(r.cacheWrite5m), r.cacheWrite1h == null ? "—" : String(r.cacheWrite1h), (r.provider === "anthropic" ? "Anthropic pricing" : "OpenAI pricing") + ", " + r.effective];
+    for (const c of cells) { const td = document.createElement("td"); setText(td, c); tr.appendChild(td); }
+    table.appendChild(tr);
+  }
+  wrap.appendChild(table);
+}
+
+$("run").addEventListener("click", run);
+$("sampleClaude").addEventListener("click", () => loadSample("claude"));
+$("sampleCodex").addEventListener("click", () => loadSample("codex"));
+$("copyPr").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("prBlock").textContent); setText($("copyMsg"), "Copied."); }
+  catch { setText($("copyMsg"), "Copy failed — select the text manually."); }
+});
+$("file").addEventListener("change", () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  f.text().then((t) => { logEl.value = t; run(); });
+});
+logEl.addEventListener("dragover", (e) => { e.preventDefault(); logEl.classList.add("dragover"); });
+logEl.addEventListener("dragleave", () => logEl.classList.remove("dragover"));
+logEl.addEventListener("drop", (e) => {
+  e.preventDefault();
+  logEl.classList.remove("dragover");
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) f.text().then((t) => { logEl.value = t; run(); });
+});
+renderRates();
+loadSample("claude");
+</script>
+</body>
+</html>
