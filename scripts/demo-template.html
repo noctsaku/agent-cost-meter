@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Cost Meter — a cost receipt per task</title>
+<meta name="description" content="100% local per-task cost receipts for coding agents: paste a Claude Code or Codex JSONL log, get tokens by model, cache-tier-correct estimated cost, subagent share, a PR-ready receipt block and a budget verdict. Nothing leaves your browser.">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b1020; color: #e6e9f5; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .sub { color: #a7b0d0; margin: 0 0 18px; line-height: 1.5; }
+  .local { background: #0f2a1e; border: 1px solid #1f6f4a; color: #b9f0d4; border-radius: 10px; padding: 10px 14px; font-size: 14px; margin-bottom: 18px; }
+  .card { background: #121a33; border: 1px solid #24305a; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+  label { font-weight: 600; display: block; margin-bottom: 8px; }
+  textarea, input[type=text], input[type=number], select { width: 100%; background: #0b1020; color: #e6e9f5; border: 1px solid #2b3a6b; border-radius: 10px; padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  textarea { min-height: 180px; }
+  textarea.dragover { border-color: #69db7c; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center; }
+  button { background: #3b5bdb; color: #fff; border: 0; border-radius: 9px; padding: 10px 16px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #1c2747; color: #cdd6f4; border: 1px solid #2b3a6b; }
+  button:hover { filter: brightness(1.12); }
+  .verdict { font-size: 18px; font-weight: 800; margin-bottom: 10px; }
+  .verdict.pass { color: #69db7c; } .verdict.fail { color: #ff8787; }
+  .big { font-size: 22px; font-weight: 800; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 10px 0; }
+  th, td { border: 1px solid #24305a; padding: 7px 9px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { background: #0e1530; }
+  .note { color: #ffd8a8; font-size: 13.5px; line-height: 1.5; }
+  .muted { color: #a7b0d0; font-size: 13.5px; line-height: 1.6; }
+  pre.out { background: #0b1020; border: 1px solid #2b3a6b; border-radius: 10px; padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow-y: auto; }
+  footer { color: #8b96bd; font-size: 13px; margin-top: 26px; line-height: 1.6; }
+  footer a { color: #7aa2ff; }
+  code { background: #1c2747; padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🧾 Agent Cost Meter</h1>
+  <p class="sub">Totals dashboards answer “how much did I spend today?” Agent Cost Meter answers the question your PR actually asks: <strong>what did this piece of work cost to produce?</strong> Paste a Claude Code or Codex session log and get a <strong>task receipt</strong> — tokens by model with cache reads and writes priced at their real tiers, the subagent share, the longest turn, a PR-ready receipt block, and a budget verdict. In a repo, the CLI ties the receipt to your git window (<code>start</code> → work → <code>finish</code>) and stores it in <code>.agent-cost/ledger.jsonl</code>, so cost history travels with the project.</p>
+  <div class="local">🔒 <strong>100% local.</strong> Your log is parsed in this tab only — no uploads, no network calls with your content, no account. Receipts store numbers only, never prompt text. Every dollar figure is <strong>estimated (API-equivalent list price; not a subscription bill)</strong>.</div>
+
+  <div class="card">
+    <label for="log">Session log (JSONL) — paste, or drop a .jsonl file here</label>
+    <textarea id="log" placeholder="{&quot;type&quot;:&quot;assistant&quot;,&quot;timestamp&quot;:&quot;…&quot;,&quot;message&quot;:{&quot;model&quot;:&quot;claude-sonnet-5-5&quot;,&quot;usage&quot;:{…}}}"></textarea>
+    <div class="grid" style="margin-top:12px">
+      <div><label for="source">Log source</label><select id="source"><option value="auto">Auto-detect</option><option value="claude">Claude Code</option><option value="codex">Codex</option></select></div>
+      <div><label for="label">Task label</label><input type="text" id="label" placeholder="Fix login redirect loop"></div>
+      <div><label for="branch">Branch (optional)</label><input type="text" id="branch" placeholder="fix/login-loop"></div>
+      <div><label for="budget">Budget in USD (optional)</label><input type="number" id="budget" min="0" step="0.01" placeholder="5.00"></div>
+    </div>
+    <div class="row">
+      <button id="run">Build receipt</button>
+      <button class="secondary" id="sampleClaude">Sample: Claude Code log</button>
+      <button class="secondary" id="sampleCodex">Sample: Codex log</button>
+      <label style="font-weight:400;margin:0">or open a file <input type="file" id="file" accept=".jsonl,.log,.txt"></label>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <div class="verdict" id="verdict"></div>
+    <div id="summary"></div>
+    <div id="tableWrap"></div>
+    <div id="notes"></div>
+    <label style="margin-top:14px">PR-ready receipt block (markdown)</label>
+    <pre class="out" id="prBlock"></pre>
+    <div class="row"><button class="secondary" id="copyPr">Copy PR block</button><span class="muted" id="copyMsg"></span></div>
+  </div>
+
+  <div class="card">
+    <label>Bundled rate card — USD per million tokens</label>
+    <p class="muted">Checked against the providers’ pricing pages; every entry carries its source and effective date. A model with no sourced rate is shown as <strong>unpriced</strong> — never $0, never a guessed rate. In the CLI you can override any entry with <code>.agent-cost/rates.json</code>. Cache reads and writes are priced at their own tiers (5-minute writes 1.25× input, 1-hour writes 2×), because summing every token at one rate is the classic way these totals go wrong.</p>
+    <div id="ratesWrap"></div>
+  </div>
+
+  <div class="card">
+    <label>How the counting stays honest</label>
+    <p class="muted">Claude Code writes one log line per content block and repeats the same usage on each — Agent Cost Meter dedupes by message id, so a response is counted once, not three or four times. Subagent (sidechain) turns are attributed to the parent task with their share shown. Codex <code>input_tokens</code> already includes cached tokens, so only the fresh remainder pays the input rate; reasoning tokens are a subset of output and are never billed twice; repeated <code>token_count</code> lines with unchanged totals (rate-limit updates) are skipped. Truncated final lines from crashed sessions are skipped and counted, never fatal.</p>
+    <p class="muted">For day/session totals across many agents, use <a href="https://github.com/ryoppippi/ccusage">ccusage</a> or tokscale; for dashboard-style grouping by repo or branch, CodeBurn and RepoSpend go further. Agent Cost Meter covers the durable per-task receipt stored in your repo, plus the budget gate.</p>
+  </div>
+
+  <footer>
+    Day 9 of Sakura’s GitHub challenge — one complete, tested, public project a day on <a href="https://github.com/noctsaku">@noctsaku</a>. Source, CLI and tests: <a href="https://github.com/noctsaku/agent-cost-meter">github.com/noctsaku/agent-cost-meter</a>. MIT licensed.
+  </footer>
+</div>
+
+<script>
+/*__AGENT_COST_CORE__*/
+
+const $ = (id) => document.getElementById(id);
+const logEl = $("log");
+
+function setText(el, text) { el.textContent = text; }
+
+function loadSample(name) {
+  logEl.value = SAMPLES[name];
+  $("source").value = name;
+  if (!$("label").value) $("label").value = name === "claude" ? "Demo task (Claude sample)" : "Demo task (Codex sample)";
+  run();
+}
+
+function run() {
+  const text = logEl.value;
+  const parsed = parseLog(text, $("source").value);
+  const receipt = buildReceipt({
+    events: parsed.events,
+    task: { label: $("label").value.trim() || "Untitled task" },
+    git: { branch: $("branch").value.trim() || null, startHead: null, endHead: null, commits: [], filesChanged: null, note: "Browser demo: no git window — the CLI ties receipts to commits with start/finish." },
+    rates: RATE_CARD,
+    skippedLines: parsed.skipped,
+    duplicatesDropped: parsed.duplicatesDropped,
+  });
+
+  $("resultCard").style.display = "block";
+  const budgetVal = parseFloat($("budget").value);
+  const verdictEl = $("verdict");
+  if (Number.isFinite(budgetVal) && budgetVal > 0) {
+    const v = checkBudget(receipt, budgetVal);
+    verdictEl.className = "verdict " + (v.pass ? "pass" : "fail");
+    setText(verdictEl, (v.pass ? "✅ Within budget — " : "🚧 Over budget — ") + formatUSD(receipt.estimatedCostUsd) + " of " + formatUSD(budgetVal));
+  } else {
+    verdictEl.className = "verdict";
+    setText(verdictEl, "🧾 Task receipt");
+  }
+
+  const summary = $("summary");
+  summary.textContent = "";
+  const big = document.createElement("div");
+  big.className = "big";
+  setText(big, "Estimated cost: " + formatUSD(receipt.estimatedCostUsd));
+  summary.appendChild(big);
+  const sub = document.createElement("p");
+  sub.className = "muted";
+  setText(sub, ESTIMATE_LABEL + ". " + receipt.turns + " turn(s), " + fmtInt(receipt.totals.tokens) + " tokens (input " + fmtInt(receipt.totals.inputTokens) + ", output " + fmtInt(receipt.totals.outputTokens) + ", cache-read " + fmtInt(receipt.totals.cacheReadTokens) + ", cache-write " + fmtInt(receipt.totals.cacheWrite5mTokens + receipt.totals.cacheWrite1hTokens + receipt.totals.cacheWriteInputTokens) + "). Subagent share: " + receipt.subagent.costSharePct.toFixed(1) + "% of estimated cost. Cache-read share of prompt: " + receipt.cacheReadSharePct.toFixed(1) + "%." + (receipt.longestTurn ? " Longest turn: " + receipt.longestTurn.model + ", " + formatUSD(receipt.longestTurn.cost) + "." : ""));
+  summary.appendChild(sub);
+  if (!receipt.fullyPriced) {
+    const warn = document.createElement("p");
+    warn.className = "note";
+    setText(warn, "⚠️ " + fmtInt(receipt.unpricedTokens) + " token(s) had no sourced rate and are excluded from the estimate.");
+    summary.appendChild(warn);
+  }
+
+  const wrap = $("tableWrap");
+  wrap.textContent = "";
+  if (receipt.byModel.length) {
+    const table = document.createElement("table");
+    const head = document.createElement("tr");
+    for (const h of ["Model", "Turns", "Input", "Output", "Cache read", "Cache write", "Est. cost"]) {
+      const th = document.createElement("th"); setText(th, h); head.appendChild(th);
+    }
+    table.appendChild(head);
+    for (const m of receipt.byModel) {
+      const tr = document.createElement("tr");
+      const cells = [m.model, String(m.turns), fmtInt(m.inputTokens), fmtInt(m.outputTokens), fmtInt(m.cacheReadTokens), fmtInt(m.cacheWrite5mTokens + m.cacheWrite1hTokens + m.cacheWriteInputTokens), m.unpricedTokens && m.cost === 0 ? "unpriced" : formatUSD(m.cost)];
+      for (const c of cells) { const td = document.createElement("td"); setText(td, c); tr.appendChild(td); }
+      table.appendChild(tr);
+    }
+    wrap.appendChild(table);
+  }
+
+  const notesEl = $("notes");
+  notesEl.textContent = "";
+  for (const n of receipt.notes) {
+    const p = document.createElement("p"); p.className = "note"; setText(p, "Note: " + n); notesEl.appendChild(p);
+  }
+
+  setText($("prBlock"), formatPRBlock(receipt));
+}
+
+function renderRates() {
+  const wrap = $("ratesWrap");
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (const h of ["Model", "Input", "Output", "Cache read", "Write 5m", "Write 1h", "Source"]) {
+    const th = document.createElement("th"); setText(th, h); head.appendChild(th);
+  }
+  table.appendChild(head);
+  for (const [id, r] of Object.entries(RATE_CARD.models)) {
+    const tr = document.createElement("tr");
+    const cells = [id, String(r.input), String(r.output), r.cacheRead == null ? "—" : String(r.cacheRead), r.cacheWrite5m == null ? "—" : String(r.cacheWrite5m), r.cacheWrite1h == null ? "—" : String(r.cacheWrite1h), (r.provider === "anthropic" ? "Anthropic pricing" : "OpenAI pricing") + ", " + r.effective];
+    for (const c of cells) { const td = document.createElement("td"); setText(td, c); tr.appendChild(td); }
+    table.appendChild(tr);
+  }
+  wrap.appendChild(table);
+}
+
+$("run").addEventListener("click", run);
+$("sampleClaude").addEventListener("click", () => loadSample("claude"));
+$("sampleCodex").addEventListener("click", () => loadSample("codex"));
+$("copyPr").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("prBlock").textContent); setText($("copyMsg"), "Copied."); }
+  catch { setText($("copyMsg"), "Copy failed — select the text manually."); }
+});
+$("file").addEventListener("change", () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  f.text().then((t) => { logEl.value = t; run(); });
+});
+logEl.addEventListener("dragover", (e) => { e.preventDefault(); logEl.classList.add("dragover"); });
+logEl.addEventListener("dragleave", () => logEl.classList.remove("dragover"));
+logEl.addEventListener("drop", (e) => {
+  e.preventDefault();
+  logEl.classList.remove("dragover");
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) f.text().then((t) => { logEl.value = t; run(); });
+});
+renderRates();
+loadSample("claude");
+</script>
+</body>
+</html>
